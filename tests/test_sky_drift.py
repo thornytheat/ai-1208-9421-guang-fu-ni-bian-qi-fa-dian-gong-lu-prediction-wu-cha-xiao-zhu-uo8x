@@ -54,6 +54,35 @@ class TestSkyDrift(unittest.TestCase):
         self.assertGreater(js_disj, 0.5)
         self.assertLessEqual(js_disj, 1.0)
 
+    def test_bisect_binning_matches_linear_reference_on_boundaries(self) -> None:
+        from pv_inverter_calib.sky_drift.service import _smoothed_histogram_edges
+
+        rng = random.Random(909)
+        edges = [0.0, 1.0, 2.5, 4.0, 7.0, 10.0]
+        # Include exact edge values and values just inside/outside each boundary.
+        values = [edges[i] + delta for i in range(len(edges)) for delta in (-1e-12, 0.0, 1e-12)]
+        values += [rng.uniform(0.0, 10.0) for _ in range(500)]
+
+        def linear_bins(vals, edge_list, alpha):
+            n = len(edge_list) - 1
+            counts = [alpha] * n
+            for v in vals:
+                placed = n - 1
+                for i in range(n - 1):
+                    if v <= edge_list[i + 1]:
+                        placed = i
+                        break
+                counts[placed] += 1.0
+            total = sum(counts)
+            return [c / total for c in counts]
+
+        expected = linear_bins(values, edges, 0.5)
+        actual = _smoothed_histogram_edges(values, edges, 0.5)
+        for e, a in zip(expected, actual):
+            self.assertAlmostEqual(e, a, places=12)
+        # The maximum value must land in the final bin regardless of path.
+        self.assertTrue(actual[-1] > actual[0] or values[-1] >= edges[-1])
+
     def test_night_zero_and_trip_readings_are_gated_out(self) -> None:
         mon = SkyDriftMonitor(
             default_calibration_profile(),
@@ -124,7 +153,9 @@ class TestSkyDrift(unittest.TestCase):
         mon = SkyDriftMonitor(prof1, DriftWindowConfig(baseline_size=20, active_size=20, min_daylight_samples=8))
         mon.seed_baseline("ARR-A01", [800.0 + i * 2.0 for i in range(20)], [0.0 + (i % 5) * 3.0 for i in range(20)])
         for i in range(20):
-            mon.observe(_reading(i, 620.0 + i * 3.0, -45.0 + (i % 5) * 3.0))
+            # Irradiance regime shifts while the residual distribution stays the
+            # same (no systematic offset): the morning ramp must not alert.
+            mon.observe(_reading(i, 620.0 + i * 3.0, 0.0 + (i % 5) * 3.0))
         rep1 = mon.evaluate("ARR-A01")
         self.assertEqual(rep1.calibration_version, 1)
 
@@ -133,7 +164,25 @@ class TestSkyDrift(unittest.TestCase):
         rep2 = mon.evaluate("ARR-A01")
         self.assertEqual(rep2.calibration_version, 4)
         self.assertEqual(rep2.alert_threshold, 0.05)
-        self.assertTrue(rep2.is_alert)
+        # Even with a very low threshold, irradiance-only movement must not alert;
+        # it remains a WATCH without residual evidence.
+        self.assertEqual(rep2.status, DriftStatus.WATCH)
+        self.assertFalse(rep2.is_alert)
+        self.assertFalse(rep2.has_residual_evidence)
+
+    def test_low_threshold_alerts_once_residual_shift_is_present(self) -> None:
+        prof1 = default_calibration_profile()
+        mon = SkyDriftMonitor(prof1, DriftWindowConfig(baseline_size=20, active_size=20, min_daylight_samples=8))
+        mon.seed_baseline("ARR-A01", [800.0 + i * 2.0 for i in range(20)], [0.0 + (i % 5) * 3.0 for i in range(20)])
+        for i in range(20):
+            mon.observe(_reading(i, 620.0 + i * 3.0, -95.0 + (i % 5) * 3.0))
+        prof2 = type(prof1)(**{**prof1.to_dict(), "version": 4, "drift_alert_threshold": 0.05})
+        mon.sync_profile(prof2)
+        rep = mon.evaluate("ARR-A01")
+        self.assertEqual(rep.calibration_version, 4)
+        self.assertTrue(rep.has_residual_evidence)
+        self.assertEqual(rep.status, DriftStatus.DRIFT_ALERT)
+        self.assertTrue(rep.is_alert)
 
 
 if __name__ == "__main__":

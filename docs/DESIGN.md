@@ -58,6 +58,14 @@ Combines array residual spread, normalized operating scale, string bias adjustme
 
 Maintains baseline and active sliding windows of daytime irradiance and normalized residuals. Nighttime standby samples and faulted records are excluded from histogram density bins, and bin counts apply smoothing so sparse daylight regimes or quiet weather spells produce stable drift indices without undefined ratios.
 
+The monitor additionally supports auditable observation withdrawal and replay-safe alerting:
+
+- **Bounded replay journal.** Each retained daylight observation is held in parallel primitive deques (`event_id`, irradiance, residual, tombstone flag) bounded to `baseline_size + active_size`, plus an O(1) live-event set. Per-array memory is therefore independent of stream length, and no per-sample object is allocated on the steady-state path.
+- **Withdrawal by replay.** Withdrawing an `event_id` tombstones it and rebuilds the windows by replaying the surviving entries through the identical causal baseline-roll rule, so the post-withdrawal report matches a fresh replay over the same effective inputs. A reentrant lock makes concurrent `observe`/retract atomic; withdrawn evidence can never trigger a reserve mid-rebuild.
+- **Residual-evidence gate.** Alerts require residual distribution movement (JS, PSI, or normalized median shift). Irradiance-only change such as the morning solar ramp with unchanged forecast error is held at `WATCH` and never changes dispatch, while persistent soiling under-generation still alerts.
+- **Comparable-baseline gate.** A sparse retained baseline can only back an alert when enough of its samples lie in the active irradiance regime; an unrelated sparse baseline is flagged `INSUFFICIENT_COMPARABLE` and held at `WATCH`. A statistically sufficient baseline remains authoritative across a full regime change so under-generation is not missed.
+- **Memoized evaluation.** Drift metrics are recomputed only when a window is marked dirty, so the baseline-roll check and the report within one observation share a single histogram evaluation, keeping the retraction-capable monitor within 2x of the legacy window-only P95 latency.
+
 ### 2.7 Grid Curtailment Arbiter (`curtail_arbiter`)
 
 Evaluates calibrated exceedance risk, grid frequency deviation, active drift status, and cloud-edge anomaly flags against versioned dispatch cutoffs to select one of four actions:

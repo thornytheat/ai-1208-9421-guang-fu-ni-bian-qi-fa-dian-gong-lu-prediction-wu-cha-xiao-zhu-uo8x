@@ -6,7 +6,13 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
-from .engine import SolarCalibrationEngine, run_bench, run_demo, run_fuzz
+from .engine import (
+    SolarCalibrationEngine,
+    run_bench,
+    run_demo,
+    run_drift_replay_bench,
+    run_fuzz,
+)
 from .server import create_server
 
 
@@ -25,6 +31,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_fuzz = sub.add_parser("fuzz", help="Run numerical stability and invariance fuzz suite")
     p_fuzz.add_argument("--seed", type=int, default=42, help="PRNG seed")
+
+    p_replay = sub.add_parser(
+        "drift-replay",
+        help="Replay a large multi-array drift workload with retractions and check the memory/latency envelope",
+    )
+    p_replay.add_argument("--arrays", type=int, default=4, help="Number of arrays")
+    p_replay.add_argument("--per-array", type=int, default=10000, help="Observations per array")
+    p_replay.add_argument("--seed", type=int, default=20261208, help="PRNG seed")
+    p_replay.add_argument(
+        "--retraction-rate",
+        type=int,
+        default=200,
+        help="Withdraw one observation every N daylight steps (0 disables retractions)",
+    )
 
     p_serve = sub.add_parser("serve", help="Start HTTP API server")
     p_serve.add_argument("--host", default="0.0.0.0", help="Bind host")
@@ -52,6 +72,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = run_fuzz(seed=args.seed)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0 if payload.get("all_invariants_passed") else 1
+
+    if args.command == "drift-replay":
+        payload = run_drift_replay_bench(
+            arrays=args.arrays,
+            per_array=args.per_array,
+            seed=args.seed,
+            retraction_rate=args.retraction_rate,
+        )
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if payload.get("envelope_ok") else 1
 
     if args.command == "serve":
         cfg_path = Path(args.config) if args.config else None

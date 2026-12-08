@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 import json
 import math
 import os
@@ -9,12 +10,13 @@ import tempfile
 import threading
 import time
 import tracemalloc
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from .bias_smoother import BiasSmootherConfig, CausalBiasSmoother
 from .curtail_arbiter import CurtailmentArbiter, CurtailmentDecision
 from .interval_calib import CalibratedInterval, IntervalCalibrator
 from .irrad_stream import (
+    HarmonizedReading,
     IrradianceStreamIntake,
     RawTelemetry,
     StreamBufferConfig,
@@ -22,7 +24,12 @@ from .irrad_stream import (
 )
 from .plant_normalizer import PlantNormalizer
 from .residual_stats import BivariateOnlineAccumulator, ResidualStatsEngine
-from .sky_drift import DriftReport, DriftWindowConfig, SkyDriftMonitor
+from .sky_drift import (
+    DriftReport,
+    DriftWindowConfig,
+    SkyDriftMonitor,
+    compute_smoothed_js_psi,
+)
 from .solar_ledger import (
     CalibrationProfile,
     CommandStatus,
@@ -80,8 +87,18 @@ def _load_profile_config(config_path: Path | None) -> tuple[CalibrationProfile, 
         drift_cfg = DriftWindowConfig(
             baseline_size=int(dr_raw.get("baseline_size", 120)),
             active_size=int(dr_raw.get("active_size", 60)),
+            min_daylight_samples=int(dr_raw.get("min_daylight_samples", 12)),
             num_bins=int(dr_raw.get("num_bins", 8)),
             dirichlet_alpha=float(dr_raw.get("dirichlet_alpha", 0.5)),
+            min_comparable_baseline=int(dr_raw.get("min_comparable_baseline", 12)),
+            irradiance_band_relative_margin=float(
+                dr_raw.get("irradiance_band_relative_margin", 0.1)
+            ),
+            residual_evidence_js=float(dr_raw.get("residual_evidence_js", 0.12)),
+            residual_evidence_psi=float(dr_raw.get("residual_evidence_psi", 0.20)),
+            residual_evidence_median_shift_frac=float(
+                dr_raw.get("residual_evidence_median_shift_frac", 0.12)
+            ),
         )
     return profile, stream_cfg, drift_cfg
 
@@ -255,6 +272,24 @@ class SolarCalibrationEngine:
                 "intake_health": self.intake.array_health(array_id),
                 "active_calibration_version": self.active_profile.version,
             }
+
+    def retract_drift_observations(
+        self,
+        array_id: str,
+        event_ids: Sequence[str],
+    ) -> dict[str, Any]:
+        """Withdraw inaccurate observations from the daylight drift windows.
+
+        Rebuilds the affected array's windows by replaying only the surviving
+        valid observations, so the returned drift report matches a fresh replay
+        over the same effective inputs. The same engine lock that serializes
+        ingestion makes concurrent withdraw/observe operations atomic.
+        """
+        with self._lock:
+            result = self.drift.retract_observations(array_id, list(event_ids))
+            payload = result.to_dict()
+            payload["active_calibration_version"] = self.active_profile.version
+            return payload
 
     def health_status(self) -> dict[str, Any]:
         with self._lock:
@@ -562,4 +597,221 @@ def run_fuzz(seed: int = 42) -> dict[str, Any]:
             "shard_count": len(shards),
             "passed": var_diff < 1e-7 and cov_diff < 1e-7,
         },
+    }
+
+
+def _drift_reading(
+    event_id: str,
+    array_id: str,
+    idx: int,
+    irradiance: float,
+    residual: float,
+    rng: random.Random,
+) -> HarmonizedReading:
+    daylight = irradiance > 0.0
+    return HarmonizedReading(
+        event_id=event_id,
+        array_id=array_id,
+        string_id=f"{array_id}-S01",
+        timestamp_sec=1700300000 + idx * 60,
+        solar_elevation_deg=35.0 if daylight else -8.0,
+        irradiance_wm2=irradiance,
+        forecast_kw=1800.0,
+        actual_kw=1800.0 + residual,
+        residual_kw=residual,
+        state=TelemetryState.VALID if daylight else TelemetryState.NIGHT_ZERO,
+        inverter_status="ONLINE" if daylight else "NIGHT_STANDBY",
+        grid_freq_hz=50.0 + rng.gauss(0.0, 0.03),
+        rated_capacity_kw=2500.0,
+        late_arrival_sec=0,
+        source_irradiance_unit="W/m^2",
+        source_power_unit="kW",
+    )
+
+
+def _build_drift_stream(
+    arrays: int,
+    per_array: int,
+    seed: int,
+) -> list[list[HarmonizedReading]]:
+    rng = random.Random(seed)
+    streams: list[list[HarmonizedReading]] = []
+    for a in range(arrays):
+        readings: list[HarmonizedReading] = []
+        array_id = f"ARR-B{a:02d}"
+        for idx in range(per_array):
+            is_night = (idx % 24) < 4
+            if is_night:
+                irradiance = 0.0
+                residual = 0.0
+            else:
+                # Include a mid-life soiling regime to exercise real alerts.
+                soiling = -160.0 if per_array * 0.55 <= idx <= per_array * 0.7 else 0.0
+                irradiance = max(40.0, 760.0 + rng.gauss(0.0, 120.0))
+                residual = rng.gauss(soiling, 26.0)
+            readings.append(
+                _drift_reading(
+                    event_id=f"dr-{a}-{idx}",
+                    array_id=array_id,
+                    idx=idx,
+                    irradiance=irradiance,
+                    residual=residual,
+                    rng=rng,
+                )
+            )
+        streams.append(readings)
+    return streams
+
+
+class _LegacyDriftMonitor:
+    """Reference of the pre-change monitor: plain deque windows with the same
+    per-observation evaluation cost but no ordered journal, no retraction, and
+    no residual-evidence gate. Used only to bound the latency overhead of the
+    new replay-capable implementation on an apples-to-apples basis."""
+
+    def __init__(self, profile: CalibrationProfile, config: DriftWindowConfig) -> None:
+        self._config = config
+        self._baseline_irr: dict[str, deque] = {}
+        self._active_irr: dict[str, deque] = {}
+        self._baseline_res: dict[str, deque] = {}
+        self._active_res: dict[str, deque] = {}
+
+    def observe(self, reading: HarmonizedReading) -> None:
+        aid = reading.array_id
+        if reading.state is not TelemetryState.VALID or reading.solar_elevation_deg <= 0.0:
+            return
+        b_irr = self._baseline_irr.setdefault(aid, deque(maxlen=self._config.baseline_size))
+        a_irr = self._active_irr.setdefault(aid, deque(maxlen=self._config.active_size))
+        b_res = self._baseline_res.setdefault(aid, deque(maxlen=self._config.baseline_size))
+        a_res = self._active_res.setdefault(aid, deque(maxlen=self._config.active_size))
+        if len(b_irr) < self._config.baseline_size:
+            b_irr.append(reading.irradiance_wm2)
+            b_res.append(reading.residual_kw)
+        else:
+            if len(a_irr) == self._config.active_size:
+                b_irr.append(a_irr[0])
+                b_res.append(a_res[0])
+            a_irr.append(reading.irradiance_wm2)
+            a_res.append(reading.residual_kw)
+        # Mirror the new monitor's per-observation evaluation cost so the only
+        # measured difference is journal/locking overhead.
+        self.evaluate(aid)
+
+    def evaluate(self, array_id: str) -> None:
+        b_irr = self._baseline_irr.get(array_id)
+        a_irr = self._active_irr.get(array_id)
+        if b_irr is None or a_irr is None:
+            return
+        if len(b_irr) < self._config.min_daylight_samples or len(a_irr) < self._config.min_daylight_samples:
+            return
+        compute_smoothed_js_psi(
+            list(b_irr), list(a_irr),
+            num_bins=self._config.num_bins,
+            dirichlet_alpha=self._config.dirichlet_alpha,
+        )
+        compute_smoothed_js_psi(
+            list(self._baseline_res[array_id]), list(self._active_res[array_id]),
+            num_bins=self._config.num_bins,
+            dirichlet_alpha=self._config.dirichlet_alpha,
+        )
+
+
+def _p95(values_ms: list[float]) -> float:
+    ordered = sorted(values_ms)
+    idx = min(len(ordered) - 1, int(0.95 * len(ordered)))
+    return ordered[idx]
+
+
+def _time_observe_p95(monitor: Any, streams: list[list[HarmonizedReading]]) -> float:
+    latencies: list[float] = []
+    for stream in streams:
+        for reading in stream:
+            t0 = time.perf_counter()
+            monitor.observe(reading)
+            latencies.append((time.perf_counter() - t0) * 1000.0)
+    return _p95(latencies)
+
+
+def run_drift_replay_bench(
+    arrays: int = 4,
+    per_array: int = 10_000,
+    seed: int = 20261208,
+    retraction_rate: int = 200,
+) -> dict[str, Any]:
+    """Replay a large drift workload and verify the memory/latency envelope.
+
+    Replays ``arrays`` arrays of ``per_array`` daylight/night observations each
+    through the retraction-aware :class:`SkyDriftMonitor`, periodically
+    withdrawing an observation and rebuilding by replay.
+
+    Two concerns are measured in separate passes so they do not distort each
+    other: per-observation P95 latency is recorded with allocation tracing off
+    (tracemalloc instrumentation itself would unfairly penalize the journaling
+    implementation), while peak heap is traced in a dedicated pass. Peak traced
+    heap must stay under 16 MiB and P95 latency within 2x the legacy
+    window-only monitor measured under identical conditions.
+    """
+    arrays = max(1, int(arrays))
+    per_array = max(1, int(per_array))
+    streams = _build_drift_stream(arrays, per_array, seed)
+    profile = default_calibration_profile()
+    config = DriftWindowConfig()
+    total = sum(len(s) for s in streams)
+
+    # Pass 1: latency without tracemalloc, legacy vs new on identical workloads.
+    legacy_p95 = _time_observe_p95(_LegacyDriftMonitor(profile, config), streams)
+
+    timed_monitor = SkyDriftMonitor(profile, config)
+    new_latencies: list[float] = []
+    rebuild_latencies_ms: list[float] = []
+    for stream in streams:
+        array_id = stream[0].array_id
+        for step, reading in enumerate(stream):
+            t0 = time.perf_counter()
+            timed_monitor.observe(reading)
+            new_latencies.append((time.perf_counter() - t0) * 1000.0)
+            if retraction_rate > 0 and step > 0 and step % retraction_rate == 0:
+                victim = f"dr-{array_id.split('-B')[-1]}-{max(0, step - 5)}"
+                t1 = time.perf_counter()
+                timed_monitor.retract_observation(array_id, victim)
+                rebuild_latencies_ms.append((time.perf_counter() - t1) * 1000.0)
+    new_p95 = _p95(new_latencies)
+
+    # Pass 2: peak heap with allocation tracing, independent of timing.
+    traced_monitor = SkyDriftMonitor(profile, config)
+    tracemalloc.start()
+    try:
+        for stream in streams:
+            array_id = stream[0].array_id
+            for step, reading in enumerate(stream):
+                traced_monitor.observe(reading)
+                if retraction_rate > 0 and step > 0 and step % retraction_rate == 0:
+                    victim = f"dr-{array_id.split('-B')[-1]}-{max(0, step - 5)}"
+                    traced_monitor.retract_observation(array_id, victim)
+        _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    memory_limit = 16 * 1024 * 1024
+    p95_ratio = new_p95 / max(1e-9, legacy_p95)
+
+    final_reports = {
+        stream[0].array_id: timed_monitor.evaluate(stream[0].array_id).to_dict()
+        for stream in streams
+    }
+    return {
+        "arrays": arrays,
+        "observations_per_array": per_array,
+        "total_observations": total,
+        "retraction_rebuilds": len(rebuild_latencies_ms),
+        "peak_memory_bytes": int(peak_bytes),
+        "memory_limit_bytes": memory_limit,
+        "memory_within_limit": peak_bytes < memory_limit,
+        "legacy_p95_latency_ms": round(legacy_p95, 5),
+        "p95_latency_ms": round(new_p95, 5),
+        "p95_latency_ratio": round(p95_ratio, 3),
+        "p95_latency_within_2x": p95_ratio <= 2.0,
+        "max_rebuild_latency_ms": round(max(rebuild_latencies_ms, default=0.0), 5),
+        "envelope_ok": peak_bytes < memory_limit and p95_ratio <= 2.0,
+        "final_drift_reports": final_reports,
     }

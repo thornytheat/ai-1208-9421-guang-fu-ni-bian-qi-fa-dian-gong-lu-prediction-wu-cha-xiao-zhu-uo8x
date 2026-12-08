@@ -17,7 +17,7 @@ Centralized solar plants combine multi-vendor pyranometers, inverter strings of 
 - `src/pv_inverter_calib/plant_normalizer`: Array-scoped and solar-elevation-aware normalization bound to active calibration versions.
 - `src/pv_inverter_calib/bias_smoother`: Causal string-level bias tracking and low-sample stabilization for newly commissioned inverter strings.
 - `src/pv_inverter_calib/interval_calib`: Prediction interval builder, exceedance risk estimator, and extreme cloud-edge irradiance anomaly flagging.
-- `src/pv_inverter_calib/sky_drift`: Sliding-window irradiance and forecast-residual distribution shift detector with daylight gating.
+- `src/pv_inverter_calib/sky_drift`: Sliding-window irradiance and forecast-residual distribution shift detector with daylight gating, residual-evidence and comparable-baseline alert gates, and deterministic observation withdrawal via bounded replay journals.
 - `src/pv_inverter_calib/curtail_arbiter`: Grid-dispatch curtailment decision arbiter balancing frequency stability and unnecessary curtailment against versioned cutoffs.
 - `src/pv_inverter_calib/solar_ledger`: SQLite WAL storage for versioned plant calibration profiles, optimistic version updates, idempotent curtailment records, and rollback audit trails.
 - `src/pv_inverter_calib/engine.py`: Plant pipeline coordinator wiring the eight domain packages.
@@ -38,6 +38,7 @@ Run the CLI workflows:
 PYTHONPATH=src python3 -m pv_inverter_calib.cli demo
 PYTHONPATH=src python3 -m pv_inverter_calib.cli bench --items 1500
 PYTHONPATH=src python3 -m pv_inverter_calib.cli fuzz --seed 42
+PYTHONPATH=src python3 -m pv_inverter_calib.cli drift-replay --arrays 4 --per-array 10000
 PYTHONPATH=src python3 -m pv_inverter_calib.cli serve --host 127.0.0.1 --port 8000
 ```
 
@@ -56,6 +57,7 @@ curl -fsS http://127.0.0.1:18320/routes
 - `POST /api/v1/arrays/<id>/telemetry`: Ingest one or more inverter/pyranometer telemetry records and evaluate curtailment guidance.
 - `GET /api/v1/arrays/<id>/intervals`: Retrieve current calibrated error interval, exceedance risk, and cloud-edge flag for an array.
 - `GET /api/v1/arrays/<id>/drift`: Retrieve daylight sliding-window irradiance and residual drift report for an array.
+- `POST /api/v1/arrays/<id>/drift/retractions`: Withdraw inaccurate observations by `event_id` and rebuild the drift windows by deterministic replay so the report matches a replay over the surviving valid inputs.
 - `POST /api/v1/calibrations`: Publish a new versioned calibration profile or roll back to a previous version with optimistic concurrency checking.
 
 ## Documentation

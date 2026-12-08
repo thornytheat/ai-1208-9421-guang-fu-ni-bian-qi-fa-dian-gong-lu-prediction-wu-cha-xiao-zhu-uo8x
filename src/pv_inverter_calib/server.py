@@ -15,6 +15,7 @@ from .solar_ledger import LedgerError, LedgerErrorCode
 _TELEMETRY_RE = re.compile(r"^/api/v1/arrays/([^/]+)/telemetry$")
 _INTERVALS_RE = re.compile(r"^/api/v1/arrays/([^/]+)/intervals$")
 _DRIFT_RE = re.compile(r"^/api/v1/arrays/([^/]+)/drift$")
+_RETRACT_RE = re.compile(r"^/api/v1/arrays/([^/]+)/drift/retractions$")
 
 REGISTERED_ROUTES = [
     {"method": "GET", "path": "/healthz", "summary": "Service health and active calibration version"},
@@ -33,6 +34,11 @@ REGISTERED_ROUTES = [
         "method": "GET",
         "path": "/api/v1/arrays/<id>/drift",
         "summary": "Retrieve daylight sliding-window irradiance and residual drift report",
+    },
+    {
+        "method": "POST",
+        "path": "/api/v1/arrays/<id>/drift/retractions",
+        "summary": "Withdraw inaccurate observations and rebuild drift windows by replay",
     },
     {
         "method": "POST",
@@ -132,6 +138,24 @@ class SolarCalibrationRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.CONFLICT,
                     {"error": exc.code.value, "detail": str(exc)},
                 )
+            except (ValueError, KeyError, json.JSONDecodeError) as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "BAD_REQUEST", "detail": str(exc)},
+                )
+            return
+
+        m_retract = _RETRACT_RE.match(path)
+        if m_retract:
+            array_id = m_retract.group(1)
+            try:
+                body = self._read_json_body()
+                raw_ids = body.get("event_ids")
+                if not isinstance(raw_ids, list) or not raw_ids:
+                    raise ValueError("event_ids must be a non-empty list")
+                event_ids = [str(eid) for eid in raw_ids]
+                result = self.server.engine.retract_drift_observations(array_id, event_ids)
+                self._send_json(HTTPStatus.OK, result)
             except (ValueError, KeyError, json.JSONDecodeError) as exc:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,

@@ -70,6 +70,48 @@ class TestCurtailArbiter(unittest.TestCase):
         self.assertEqual(dec.curtail_kw, 0.0)
         self.assertEqual(dec.target_export_kw, 1800.0)
 
+    def test_drift_alert_alone_raises_reserve_buffer(self) -> None:
+        # Low tail risk, calm frequency, no OOD: only the drift alert changes
+        # the dispatch recommendation from nominal to a reserve hold.
+        arbiter = CurtailmentArbiter(default_calibration_profile())
+        nominal = arbiter.decide(
+            _interval(exc_prob=0.03), _drift(alert=False), grid_freq_hz=50.01
+        )
+        self.assertEqual(nominal.action, CurtailAction.DISPATCH_NOMINAL)
+
+        drifted = arbiter.decide(
+            _interval(exc_prob=0.03), _drift(alert=True), grid_freq_hz=50.01
+        )
+        self.assertEqual(drifted.action, CurtailAction.RESERVE_BUFFER)
+        self.assertEqual(drifted.curtail_kw, 0.0)
+        self.assertEqual(drifted.reason_code, "DRIFT_ALERT_RESERVE_BUFFER")
+        self.assertTrue(drifted.drift_alert)
+
+    def test_gated_watch_without_alert_keeps_nominal_dispatch(self) -> None:
+        # A WATCH report (irradiance-only movement, residual-evidence gate
+        # blocking the alert) must not change dispatch.
+        arbiter = CurtailmentArbiter(default_calibration_profile())
+        watch = DriftReport(
+            array_id="ARR-A01",
+            calibration_version=1,
+            status=DriftStatus.WATCH,
+            baseline_daylight_count=40,
+            active_daylight_count=30,
+            skipped_night_or_fault_count=10,
+            irradiance_js_norm=0.55,
+            irradiance_psi=0.6,
+            residual_js_norm=0.09,
+            residual_psi=0.06,
+            residual_median_shift_kw=0.3,
+            composite_drift_score=0.24,
+            alert_threshold=0.18,
+            is_alert=False,
+            has_residual_evidence=False,
+        )
+        dec = arbiter.decide(_interval(exc_prob=0.03), watch, grid_freq_hz=50.01)
+        self.assertEqual(dec.action, CurtailAction.DISPATCH_NOMINAL)
+        self.assertFalse(dec.drift_alert)
+
     def test_cloud_edge_transient_guard_avoids_over_curtailment_under_calm_frequency(self) -> None:
         arbiter = CurtailmentArbiter(default_calibration_profile())
         iv = _interval(exc_prob=0.22, ood_flag=OodAnomalyFlag.CLOUD_EDGE_IRRADIANCE_SPIKE)

@@ -23,6 +23,42 @@ Each harmonized record is tagged with a `TelemetryState`:
 
 Only `VALID` observations update active forecast-residual accumulators, causal string bias estimates, and daylight drift histograms.
 
+### 1.2 Drift Observation Withdrawal and Replay
+
+Field quality control can withdraw previously accepted observations after the fact
+(for example a pyranometer later proven miscalibrated). `sky_drift` keeps every
+retained daylight observation in a bounded, ordered per-array replay journal
+(no larger than `baseline_size + active_size`). Withdrawing an `event_id`:
+
+- tombstones the journal entry so it can no longer supply drift evidence;
+- deterministically rebuilds the baseline/active windows by replaying every
+  surviving (non-tombstoned) entry through the same causal insertion rule;
+- returns a report identical to a fresh monitor replayed with only the same
+  surviving valid inputs.
+
+Night/fault withdrawals only correct the skip counters. Unknown `event_id`s are
+reported, never raised. Re-withdrawing an already tombstoned id is idempotent.
+All monitor operations take a reentrant lock, so a concurrent withdraw cannot
+let the now-invalid evidence trigger a reserve decision mid-rebuild.
+
+### 1.3 Drift Alert Evidence and Baseline Support
+
+Two gates guard `DRIFT_ALERT` so drift changes scheduling advice only on real
+forecast-error movement:
+
+1. **Residual-evidence gate.** Irradiance distribution movement alone never
+   raises an alert. A morning solar ramp whose forecast residuals are unchanged
+   yields `WATCH` at most; persistent residual under-generation (e.g. soiling)
+   still produces residual JS/PSI or median-shift evidence and alerts.
+2. **Comparable-baseline gate.** When the retained baseline is sparse (below
+   `min_daylight_samples`, typically after withdrawals), it can only back an
+   alert when at least `min_comparable_baseline` retained samples fall inside
+   the active window's irradiance band. An unrelated sparse baseline cannot hold
+   reserve (reported as `INSUFFICIENT_COMPARABLE`, drift held at `WATCH`); a
+   comparable sparse baseline still alerts so real under-generation is not
+   missed. A baseline at or above `min_daylight_samples` remains a valid
+   reference even across a full cloud-regime change.
+
 ## 2. Typed Domain Error Codes
 
 | Code | Subsystem | Trigger Condition |
@@ -67,7 +103,14 @@ Accepts either a single telemetry JSON object or `{"records": [...]}`. Returns i
 Returns the latest calibrated forecast-error interval, exceedance probability, OOD cloud-edge flag, and `calibration_version` for `<id>`.
 
 ### `GET /api/v1/arrays/<id>/drift`
-Returns the current daylight irradiance and residual drift scores, active daylight sample count, alert flag, and `calibration_version` for `<id>`.
+Returns the current daylight irradiance and residual drift scores, active daylight sample count, alert flag, residual-evidence flag, comparable-baseline support, retracted daylight sample count, and `calibration_version` for `<id>`.
+
+### `POST /api/v1/arrays/<id>/drift/retractions`
+Withdraws inaccurate observations and rebuilds the drift windows by deterministic replay. Request body:
+```json
+{"event_ids": ["evt-0031", "evt-0034"]}
+```
+Returns `200 OK` with the removed daylight/skipped event ids, any unknown ids, the retained daylight count, and the post-withdrawal drift report. The report equals a fresh replay containing only the same surviving valid observations. An empty or non-list `event_ids` returns `400 Bad Request`. Concurrent ingestion and withdrawal are serialized by the engine lock so withdrawn evidence cannot trigger reserve.
 
 ### `POST /api/v1/calibrations`
 Supports two operations:
@@ -81,4 +124,5 @@ Returns `200 OK` with the new active version and invalidated command count, or `
 - `python3 -m pv_inverter_calib.cli demo`: Executes a multi-array plant workflow including unit conversion, night standby filtering, cloud-edge spike protection, calibration update, and rollback invalidation; prints JSON to stdout.
 - `python3 -m pv_inverter_calib.cli bench --items 1500`: Runs a synthetic high-volume telemetry stream, reporting elapsed time, throughput (records/sec), P95 per-record latency (ms), and peak traced heap usage (bytes).
 - `python3 -m pv_inverter_calib.cli fuzz --seed 42`: Exercises extreme irradiance spikes, nighttime zero-variance sequences, affine unit scaling consistency, and order/chunk-merge consistency, reporting structured verification summaries.
+- `python3 -m pv_inverter_calib.cli drift-replay --arrays 4 --per-array 10000`: Replays four arrays of ten thousand observations each through the retraction-aware drift monitor, interleaving observation withdrawals, and asserts the performance envelope: peak traced heap below 16 MiB and per-observation P95 latency within 2x the legacy window-only monitor (measured without allocation tracing so instrumentation does not bias the comparison). Exits non-zero if the envelope is violated.
 - `python3 -m pv_inverter_calib.cli serve --host 0.0.0.0 --port 8000`: Starts the HTTP API server.

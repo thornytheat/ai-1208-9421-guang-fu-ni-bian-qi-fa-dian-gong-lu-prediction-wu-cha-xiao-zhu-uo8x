@@ -24,7 +24,13 @@
   "drift_window": {
     "baseline_size": 120,
     "active_size": 60,
+    "min_daylight_samples": 12,
     "num_bins": 8,
-    "dirichlet_alpha": 0.5
+    "dirichlet_alpha": 0.5,
+    "min_comparable_baseline": 12,
+    "irradiance_band_relative_margin": 0.1,
+    "residual_evidence_js": 0.12,
+    "residual_evidence_psi": 0.2,
+    "residual_evidence_median_shift_frac": 0.12
   }
 }
