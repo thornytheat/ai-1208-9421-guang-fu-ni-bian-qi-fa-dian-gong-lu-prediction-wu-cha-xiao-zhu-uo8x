@@ -1,0 +1,30 @@
+{
+  "plant_id": "SOLAR-WEST-04",
+  "default_profile": {
+    "version": 1,
+    "nominal_capacity_kw": 2500.0,
+    "nominal_irradiance_wm2": 1000.0,
+    "max_physical_irradiance_wm2": 1450.0,
+    "reserve_margin_kw": 120.0,
+    "ramp_curtail_prob_cutoff": 0.12,
+    "emergency_clip_prob_cutoff": 0.30,
+    "drift_alert_threshold": 0.18,
+    "nominal_freq_hz": 50.0,
+    "freq_deadband_hz": 0.05,
+    "prior_bias_kw": 0.0,
+    "shrinkage_pseudo_count": 12.0,
+    "ewma_alpha": 0.25,
+    "updated_by": "grid_bootstrap"
+  },
+  "stream_buffer": {
+    "max_watermark_lag_sec": 300,
+    "max_buffer_entries": 2048,
+    "night_irradiance_floor_wm2": 5.0
+  },
+  "drift_window": {
+    "baseline_size": 120,
+    "active_size": 60,
+    "num_bins": 8,
+    "dirichlet_alpha": 0.5
+  }
+}

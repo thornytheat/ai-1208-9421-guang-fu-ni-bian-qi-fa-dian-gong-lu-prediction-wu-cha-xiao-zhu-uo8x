@@ -1,0 +1,101 @@
+{
+  "plant_id": "SOLAR-WEST-04",
+  "arrays": [
+    {
+      "array_id": "ARR-A01",
+      "rated_kw": 2500.0,
+      "strings": ["STR-A01-01", "STR-A01-02"]
+    },
+    {
+      "array_id": "ARR-B02",
+      "rated_kw": 5000.0,
+      "strings": ["STR-B02-01", "STR-B02-02"]
+    }
+  ],
+  "telemetry": [
+    {
+      "event_id": "evt-0001",
+      "array_id": "ARR-A01",
+      "string_id": "STR-A01-01",
+      "timestamp_sec": 1700000100,
+      "solar_elevation_deg": -8.0,
+      "irradiance": 0.0,
+      "irradiance_unit": "W/m^2",
+      "forecast_power": 0.0,
+      "actual_power": 0.0,
+      "power_unit": "kW",
+      "inverter_status": "NIGHT_STANDBY",
+      "grid_freq_hz": 50.00
+    },
+    {
+      "event_id": "evt-0002",
+      "array_id": "ARR-A01",
+      "string_id": "STR-A01-01",
+      "timestamp_sec": 1700028800,
+      "solar_elevation_deg": 24.5,
+      "irradiance": 0.58,
+      "irradiance_unit": "kW/m^2",
+      "forecast_power": 1.42,
+      "actual_power": 1.38,
+      "power_unit": "MW",
+      "inverter_status": "ONLINE",
+      "grid_freq_hz": 50.01
+    },
+    {
+      "event_id": "evt-0003",
+      "array_id": "ARR-A01",
+      "string_id": "STR-A01-01",
+      "timestamp_sec": 1700029100,
+      "solar_elevation_deg": 26.2,
+      "irradiance": 640.0,
+      "irradiance_unit": "W/m^2",
+      "forecast_power": 1560.0,
+      "actual_power": 1515.0,
+      "power_unit": "kW",
+      "inverter_status": "ONLINE",
+      "grid_freq_hz": 50.02
+    },
+    {
+      "event_id": "evt-0004",
+      "array_id": "ARR-A01",
+      "string_id": "STR-A01-02",
+      "timestamp_sec": 1700029400,
+      "solar_elevation_deg": 28.0,
+      "irradiance": 710.0,
+      "irradiance_unit": "W/m^2",
+      "forecast_power": 1720.0,
+      "actual_power": 1650.0,
+      "power_unit": "kW",
+      "inverter_status": "ONLINE",
+      "grid_freq_hz": 50.04
+    },
+    {
+      "event_id": "evt-0005",
+      "array_id": "ARR-A01",
+      "string_id": "STR-A01-01",
+      "timestamp_sec": 1700029700,
+      "solar_elevation_deg": 31.4,
+      "irradiance": 1580.0,
+      "irradiance_unit": "W/m^2",
+      "forecast_power": 2420.0,
+      "actual_power": 2110.0,
+      "power_unit": "kW",
+      "inverter_status": "ONLINE",
+      "grid_freq_hz": 50.14
+    },
+    {
+      "event_id": "evt-0006",
+      "array_id": "ARR-B02",
+      "string_id": "STR-B02-01",
+      "timestamp_sec": 1700029700,
+      "solar_elevation_deg": 31.4,
+      "irradiance": 0.92,
+      "irradiance_unit": "kW/m^2",
+      "forecast_power": 4.10,
+      "actual_power": 3.98,
+      "power_unit": "MW",
+      "inverter_status": "ONLINE",
+      "grid_freq_hz": 50.03
+    }
+  ]
+}

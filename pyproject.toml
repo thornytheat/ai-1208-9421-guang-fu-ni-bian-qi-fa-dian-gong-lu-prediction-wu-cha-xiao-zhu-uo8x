@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pv-inverter-calib"
+version = "0.1.0"
+description = "Solar plant inverter power forecast residual calibration and extreme irradiance guardrails."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+pv-inverter-calib = "pv_inverter_calib.cli:main"
